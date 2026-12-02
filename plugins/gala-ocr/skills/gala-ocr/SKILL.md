@@ -302,7 +302,7 @@ extra prelims heat of event 306. The ETD programme doesn't list swim-offs.
   "age": "14", "checkedIn": true}, ...]}` (`original_sheets.py` prints team, letter and legs; `checkedIn` is the
   official's tick under that swimmer). Times, status and the rest are as for any row; a name crossed out or written
   in by a leg goes in `notes` and is flagged, not applied.
-- **Multiclass swimmers** (para) print their sport class before the age ("Wegerif, Zora S18 24"): it goes in
+- **Impaired swimmers** (`%` in Meet Manager's entries) print their sport class before the age ("Wegerif, Zora S18 24"): it goes in
   `classification` as usual. They swim the finals' multiclass heat.
 
 ## Validate and report

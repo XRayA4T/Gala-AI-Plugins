@@ -283,7 +283,7 @@ A gala can swim an event as **prelims** in one session and its **final** in a la
 session's round with `--round P` or `--round F` (timed finals in the session are written as usual):
 
 - **Prelims**: `merge_results.py ... --round P --age-groups 14-15,16O` writes each entry with an empty `E2F` line and
-  its `E2P` prelims result, placed in the finals' age groups (multiclass swimmers on their own). A swim-off (Meet
+  its `E2P` prelims result, placed in the finals' age groups (impaired swimmers, `%` in the entries, on their own). A swim-off (Meet
   Manager's event `306S`; Gen7 times it as an extra prelims heat of 306, the ETD programme doesn't list it) is
   written as event `306S` with its own heats.
 - **Final**: `merge_results.py ... --round F --prelims "<the event's prelims merge results>.hy3"` writes every swimmer

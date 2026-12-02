@@ -8,7 +8,7 @@ Usage: merge_results.py OCR_DIR GEN7 ENTRIES.hy3 RESULTS.hy3|- OUT.hy3 [--events
 
 Prelims/finals galas (1.7.0): --round P or F writes one round of the events swum as prelims and a final (those with
 E2P lines in the entries export); their other events (timed finals) are written as usual. Prelims: each entry gets
-an empty E2F line and its prelims result (E2P), placed in the finals' age groups (--age-groups 14-15,16O; multiclass
+an empty E2F line and its prelims result (E2P), placed in the finals' age groups (--age-groups 14-15,16O; impaired
 swimmers, D1 column 102 "%", on their own; an age outside the groups counts in the last). A swim-off (E1 event
 "306S", which Gen7 times as an extra prelims heat of 306) is written with its own heats. Final: every entry of the
 event, the finalists with their final result (E2F, placed in their heat: one heat per age group and one for
@@ -440,8 +440,8 @@ def main():
         print(f"Applied {applied} result fix{'es' if applied != 1 else ''} (time, no-show, DQ) from {opt('--fixes', None)}")
 
     def group(s):
-        # In prelims Meet Manager places multiclass swimmers (D1 column 102 "%") on their own, as they swim their
-        # own final.
+        # In prelims Meet Manager places impaired swimmers (D1 column 102 "%") on their own, as they swim their
+        # own (multiclass) final.
         if rnd == "P" and s["d1"] and s["d1"][101:102] == "%":
             return "multiclass"
         g = next((i for i, (lo, hi) in enumerate(groups) if lo <= s["age"] <= hi), -1)

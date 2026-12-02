@@ -9,7 +9,7 @@ Usage: audit_report.py OCR_DIR GEN7 OUT.html [--events 3,5-7] [--hand-times 12] 
 Prelims/finals galas (1.7.0): --round keeps that round's lane sheets, DQ slips, ETD heats and Gen7 races ("... Prelims"
 / "... Finals"); a swim-off's sheets (round S, "-event306S-") follow the prelim heats, as Gen7 times them. With
 --entries, --merge (the final's merge results) and --prelims, a final adds a Finalists section: each age group's heat
-should have its fastest prelims swimmers, and the multiclass heat only multiclass swimmers. With --entries, relay
+should have its fastest prelims swimmers, and the multiclass heat only impaired swimmers (% in Meet Manager). With --entries, relay
 events add a Relay teams section: each swimmer in the team's club, of the event's ages and sex mix, in one team.
 
 GEN7 is the Gen7 session report PDF, or a folder of Gen7's race-by-race PDFs for one session (race numbers are
@@ -1726,7 +1726,7 @@ def finalist_findings(merge_path, prelims_paths, entries_path, events, groups_sp
                 continue
             for x, i in zip(seeded, info):
                 if i.get("multiclass"):
-                    out.append((e, h, f"{x['surname']}, {x['first']} is multiclass but in an age group's final"))
+                    out.append((e, h, f"{x['surname']}, {x['first']} is an impaired swimmer (% in Meet Manager) but in an age group's final"))
             ages = [i.get("age") for i, m in zip(info, mc) if not m and i.get("age") is not None]
             if not ages:
                 continue
@@ -1818,7 +1818,7 @@ def main():
         for r in rows:
             print("Finalists: E%s H%s %s" % r)
         extra += findings_section("Finalists", "finalists", rows,
-                                  "each age group's final has its fastest prelims swimmers, and multiclass swimmers their own")
+                                  "each age group's final has its fastest prelims swimmers, and impaired swimmers (%) the multiclass heat")
     if ent and any(r["event"] in audit.events for r in entries_index(ent)[1]):
         rows = relay_findings(audit, ent)
         for r in rows:
