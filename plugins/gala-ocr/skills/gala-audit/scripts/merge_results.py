@@ -4,7 +4,7 @@ times, DQs and no-shows worked out by audit_report.py.
 
 Usage: merge_results.py OCR_DIR GEN7 ENTRIES.hy3 RESULTS.hy3|- OUT.hy3 [--events 1-12] [--hand-times 12] [--fixes FIXES.json] [--tolerance 0.30] [--watches-over-pad]
                         [--codes DQ_CODES.txt] [--age-groups 10U,11,12,13,14,15,16,17O] [--not-entered NOT_ENTERED.json]
-                        [--round P|F] [--prelims PRELIMS_MERGE.hy3 ...]
+                        [--round P|F] [--prelims PRELIMS_MERGE.hy3 ...] [--meet-events MEET_EVENTS.zip|.ev3|.hyv]
 
 Prelims/finals galas (1.7.0): --round P or F writes one round of the events swum as prelims and a final (those with
 E2P lines in the entries export); their other events (timed finals) are written as usual. Prelims: each entry gets
@@ -16,6 +16,9 @@ multiclass) and everyone with their prelims result (E2P) copied from --prelims (
 event's prelims; give one per event, it is required), so Meet Manager gets everyone who swam the event. The final's
 seeding comes from the lane sheets when the entries export has none. Relay teams (F1, with F2 and F3) are written
 too. The course on every result is the meet's (B2 column 99), and the date the day its Gen7 race started.
+--meet-events (1.7.2) is Meet Manager's meet events export: each event's own age groups (its sub-events, 101A 14-15,
+101B 16 & over) are used to place it, in place of --age-groups (an age outside them counts in the last group), and an
+event it marks P is a prelims/finals event even before the entries export has prelims seeding.
 
 --fixes FIXES.json applies fixes made by hand after the audit (the gala audit portal writes them):
 {"<event>-<heat>-<lane>": {"time": "1:05.32", "status": "OK|NS|DQ", "code": "BaG", "note": "", "watches": {...},
@@ -143,6 +146,7 @@ def main():
     codes = ar.load_codes(opt("--codes", ar.DQ_CODES))
     groups = age_groups(opt("--age-groups", "10U,11,12,13,14,15,16,17O"))
     rnd = (opt("--round", "") or "").upper() or None
+    mev = hy3.meet_events(opt("--meet-events", None)) if opt("--meet-events", None) else {}
     sheets, slips, etd, races, nprelim = ar.load_round(ocr, gen7, rnd)
     not_entered = []   # --not-entered: swims by swimmers not entered in the race
     if opt("--fixes", None):   # watches accepted or captured by hand, swimmers chosen for written-in names
@@ -184,6 +188,7 @@ def main():
     ent = read(entries)
     pf_events = {hy3.event_of(ln[38:42])[0] for i, ln in enumerate(ent) if ln.startswith(("E1", "F1"))
                  and any(x.startswith(("E2P", "F2P")) for x in ent[i + 1:i + 3])}
+    pf_events |= {e for e, v in mev.items() if v["round"] == "P"}   # the meet events export's prelims/finals events
     nprelim_ent = {}
     cur = None
     for ln in ent:
@@ -444,9 +449,11 @@ def main():
         # own (multiclass) final.
         if rnd == "P" and s["d1"] and s["d1"][101:102] == "%":
             return "multiclass"
-        g = next((i for i, (lo, hi) in enumerate(groups) if lo <= s["age"] <= hi), -1)
-        if g < 0 and rnd and groups and s["age"] >= 0:   # an age outside the groups counts in the last, as in Meet Manager
-            g = len(groups) - 1
+        own = mev.get(s["event"], {}).get("groups")   # the event's own age groups (meet events export)
+        gs = own or groups
+        g = next((i for i, (lo, hi) in enumerate(gs) if lo <= s["age"] <= hi), -1)
+        if g < 0 and (rnd or own) and gs and s["age"] >= 0:   # an age outside the groups counts in the last, as in Meet Manager
+            g = len(gs) - 1
         return g
 
     for s, p in ranks(swims, lambda s: (s["event"], group(s), bool(s.get("swimOff")))):

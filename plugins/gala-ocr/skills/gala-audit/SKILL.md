@@ -296,3 +296,8 @@ session's round with `--round P` or `--round F` (timed finals in the session are
   checked.
 - Every result carries the meet's course (B2 column 99: L, S or Y) and the day its Gen7 race started.
 - `final_audit.py ... --round F` compares that round of each entry.
+- **Meet events export** (1.7.2): `--meet-events "Meet Events-<meet>.zip"` (or its `.ev3`/`.hyv`) on
+  `merge_results.py` and `audit_report.py` gives each event its own age groups from Meet Manager (its sub-events: `101A`
+  14-15, `101B` 16 & over), used for places and the Finalists check in place of `--age-groups` (an age outside them
+  counts in the last group, timed finals too), marks its `P` events as prelims/finals, and gives the Relay teams check
+  each relay's sex (mixed, women, men). `hy3.meet_events(path)` reads it.

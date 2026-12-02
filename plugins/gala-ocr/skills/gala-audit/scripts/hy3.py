@@ -34,6 +34,53 @@ def event_of(field):
     return (int(m[1]), m[2].upper() == "S") if m else (0, False)
 
 
+
+def meet_events(path):
+    """Meet Manager's meet events export ("Meet Events-<meet>.zip", or its .ev3 or .hyv): {event: {round, relay, sex,
+    groups, distance, stroke, session, day}}. round is "P" for an event swum as prelims and a final, "F" a timed final;
+    sex W, M or X (mixed); groups the event's age groups as [(lo, hi)] in order (an open top is 200), one per
+    sub-event (101A 14-15, 101B 16 & over), which Meet Manager places by; session and day the event's (the prelims')
+    session and day of meet (0 when not given). {} when the file can't be read."""
+    import zipfile
+    texts = []
+    try:
+        if str(path).lower().endswith(".zip"):
+            with zipfile.ZipFile(path) as z:
+                names = [n for n in z.namelist() if n.lower().endswith((".ev3", ".hyv"))]
+                names.sort(key=lambda n: not n.lower().endswith(".ev3"))   # the .ev3 has the sessions
+                texts = [(names[0], z.read(names[0]).decode("latin-1"))] if names else []
+        else:
+            texts = [(str(path), open(path, encoding="latin-1").read())]
+    except (OSError, zipfile.BadZipFile, KeyError):
+        return {}
+    out = {}
+    for name, text in texts:
+        ev3 = name.lower().endswith(".ev3")
+        for ln in text.splitlines()[1:]:
+            f = [x.strip() for x in ln.split(";")]
+            try:
+                if ev3 and len(f) >= 26:
+                    e, rnd, relay, sex, lo, hi = int(f[0]), f[2], f[4] == "R", f[5], int(f[6] or 0), int(f[7] or 0)
+                    dist, stroke = f[8], f[9]
+                    sess, day = int(f[21] or 0), int(f[23] or 0)
+                elif not ev3 and len(f) >= 8:
+                    m = re.fullmatch(r"(\d+)[A-Za-z]?", f[0])
+                    e, rnd, sex, relay, lo, hi = int(m[1]), f[1], {"F": "W"}.get(f[2], f[2]), f[3] == "R", int(f[4] or 0), int(f[5] or 0)
+                    dist, stroke, sess, day = f[6], f[7], 0, 0
+                else:
+                    continue
+            except (ValueError, TypeError):
+                continue
+            hi = 200 if hi == 0 or hi >= 99 else hi
+            ev = out.setdefault(e, {"round": rnd, "relay": relay, "sex": sex, "groups": [], "distance": dist,
+                                    "stroke": stroke, "session": sess, "day": day})
+            if (lo, hi) not in ev["groups"]:
+                ev["groups"].append((lo, hi))
+    for ev in out.values():
+        ev["groups"].sort()
+    return out
+
+
 def entries(path, rnd=None):
     """Every entry: {id, event, surname, first, team, heat, lane, time, status, code, scratched, round, swimOff, relay}.
     An entry with no heat, or no time and no status, has no result. With rnd ("P" or "F") the result is that round's E2

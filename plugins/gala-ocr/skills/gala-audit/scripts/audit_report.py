@@ -4,13 +4,15 @@
 Usage: audit_report.py OCR_DIR GEN7 OUT.html [--events 3,5-7] [--hand-times 12] [--fixes FIXES.json] [--times TIMES.json] [--dqs DQS.json] [--ocr-fixes [--checks CHECKS.json]] [--confirmations CONFIRMATIONS.json] [--tolerance 0.30] [--codes DQ_CODES.txt] [--watches-over-pad]
                        [--scans DIR] [--scan-dpi 90] [--scan-quality 40] [--merge OUR_MERGE.hy3]
                        [--quick-fixes QUICK_FIXES.html] [--round P|F] [--entries ENTRIES.hy3] [--prelims PRELIMS_MERGE.hy3 ...]
-                       [--age-groups 14-15,16O]
+                       [--age-groups 14-15,16O] [--meet-events MEET_EVENTS.zip|.ev3|.hyv]
 
 Prelims/finals galas (1.7.0): --round keeps that round's lane sheets, DQ slips, ETD heats and Gen7 races ("... Prelims"
 / "... Finals"); a swim-off's sheets (round S, "-event306S-") follow the prelim heats, as Gen7 times them. With
 --entries, --merge (the final's merge results) and --prelims, a final adds a Finalists section: each age group's heat
 should have its fastest prelims swimmers, and the multiclass heat only impaired swimmers (% in Meet Manager). With --entries, relay
 events add a Relay teams section: each swimmer in the team's club, of the event's ages and sex mix, in one team.
+--meet-events (1.7.2), Meet Manager's meet events export, gives each event's own age groups for the Finalists section
+(in place of --age-groups) and each relay's sex (mixed, women, men) for the Relay teams section.
 
 GEN7 is the Gen7 session report PDF, or a folder of Gen7's race-by-race PDFs for one session (race numbers are
 matched within the folder, so give one session's races).
@@ -1650,7 +1652,7 @@ def entries_index(path):
     return swimmers, relays
 
 
-def relay_findings(audit, entries_path):
+def relay_findings(audit, entries_path, mev=None):
     """Checks of the confirmed relay teams: each swimmer in the team's club, mixed relays two men and two women, ages
     in the event's group, no swimmer in two teams of one event. [(event, team, text)]."""
     swimmers, relays = entries_index(entries_path)
@@ -1662,6 +1664,9 @@ def relay_findings(audit, entries_path):
             by_event[r["event"]].append(r)
     for e, teams in sorted(by_event.items()):
         desc = audit.events.get(e, "").lower()
+        sex = (mev or {}).get(e, {}).get("sex")   # Meet Manager's own: W, M or X (mixed)
+        if sex:
+            desc = {"X": "mixed", "W": "women", "M": "men"}.get(sex, desc)
         seen = defaultdict(list)
         for r in teams:
             who = f"{r['team']} {r['letter']}".strip()
@@ -1688,7 +1693,7 @@ def relay_findings(audit, entries_path):
     return out
 
 
-def finalist_findings(merge_path, prelims_paths, entries_path, events, groups_spec=""):
+def finalist_findings(merge_path, prelims_paths, entries_path, events, groups_spec="", mev=None):
     """A final swum by age group: each age group's heat should hold the fastest prelims swimmers of its group (a valid
     time, no DQ or no-show), as many as were seeded in it; the multiclass heat only multiclass swimmers, and no
     multiclass swimmer in an age group's heat. Ties at the cut-off go to a swim-off. [(event, heat, text)]."""
@@ -1704,14 +1709,15 @@ def finalist_findings(merge_path, prelims_paths, entries_path, events, groups_sp
         for x in hy3.entries(p, "P"):
             if x["swimOff"] and x["time"] and not x["status"]:
                 swim_off[(x["id"], x["event"])] = x["time"]
-    groups = []
+    spec_groups = []
     for g in (groups_spec or "").split(","):
         m = re.fullmatch(r"\s*(\d+)\s*(?:-\s*(\d+)|([UO+]?))\s*", g)
         if m:
             n = int(m[1])
-            groups.append((n, int(m[2])) if m[2] else (0, n) if m[3] == "U" else (n, 200) if m[3] in ("O", "+") else (n, n))
+            spec_groups.append((n, int(m[2])) if m[2] else (0, n) if m[3] == "U" else (n, 200) if m[3] in ("O", "+") else (n, n))
     out = []
     for e in sorted({x["event"] for x in finals}):
+        groups = [tuple(g) for g in (mev or {}).get(e, {}).get("groups") or []] or spec_groups   # the event's own first
         heats = defaultdict(list)
         for x in finals:
             if x["event"] == e and x["heat"]:
@@ -1811,16 +1817,17 @@ def main():
     # Prelims/finals galas and relays (1.7.0): the finalists of each age group's final, and the relay teams.
     extra = ""
     ent = args[args.index("--entries") + 1] if "--entries" in args else None
+    mev = hy3.meet_events(args[args.index("--meet-events") + 1]) if "--meet-events" in args else {}
     prelims_paths = [args[i + 1] for i, a in enumerate(args[:-1]) if a == "--prelims"]
     if ent and rnd == "F" and "--merge" in args and prelims_paths:
         rows = finalist_findings(args[args.index("--merge") + 1], prelims_paths, ent, set(audit.events),
-                                 args[args.index("--age-groups") + 1] if "--age-groups" in args else "")
+                                 args[args.index("--age-groups") + 1] if "--age-groups" in args else "", mev)
         for r in rows:
             print("Finalists: E%s H%s %s" % r)
         extra += findings_section("Finalists", "finalists", rows,
                                   "each age group's final has its fastest prelims swimmers, and impaired swimmers (%) the multiclass heat")
     if ent and any(r["event"] in audit.events for r in entries_index(ent)[1]):
-        rows = relay_findings(audit, ent)
+        rows = relay_findings(audit, ent, mev)
         for r in rows:
             print("Relay team: E%s %s: %s" % r)
         extra += findings_section("Relay teams", "relays", rows,
