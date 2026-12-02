@@ -4,6 +4,18 @@ times, DQs and no-shows worked out by audit_report.py.
 
 Usage: merge_results.py OCR_DIR GEN7 ENTRIES.hy3 RESULTS.hy3|- OUT.hy3 [--events 1-12] [--hand-times 12] [--fixes FIXES.json] [--tolerance 0.30] [--watches-over-pad]
                         [--codes DQ_CODES.txt] [--age-groups 10U,11,12,13,14,15,16,17O] [--not-entered NOT_ENTERED.json]
+                        [--round P|F] [--prelims PRELIMS_MERGE.hy3 ...]
+
+Prelims/finals galas (1.7.0): --round P or F writes one round of the events swum as prelims and a final (those with
+E2P lines in the entries export); their other events (timed finals) are written as usual. Prelims: each entry gets
+an empty E2F line and its prelims result (E2P), placed in the finals' age groups (--age-groups 14-15,16O; multiclass
+swimmers, D1 column 102 "%", on their own; an age outside the groups counts in the last). A swim-off (E1 event
+"306S", which Gen7 times as an extra prelims heat of 306) is written with its own heats. Final: every entry of the
+event, the finalists with their final result (E2F, placed in their heat: one heat per age group and one for
+multiclass) and everyone with their prelims result (E2P) copied from --prelims (the merge results written for the
+event's prelims; give one per event, it is required), so Meet Manager gets everyone who swam the event. The final's
+seeding comes from the lane sheets when the entries export has none. Relay teams (F1, with F2 and F3) are written
+too. The course on every result is the meet's (B2 column 99), and the date the day its Gen7 race started.
 
 --fixes FIXES.json applies fixes made by hand after the audit (the gala audit portal writes them):
 {"<event>-<heat>-<lane>": {"time": "1:05.32", "status": "OK|NS|DQ", "code": "BaG", "note": "", "watches": {...},
@@ -43,6 +55,7 @@ from datetime import datetime
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import audit_report as ar  # noqa: E402
+import hy3  # noqa: E402
 
 # Hy-Tek numbers the strokes; a FINA code's group gives the number, its last letter the rest. Misc (GA false start,
 # GK did not finish) is 7, as in Meet Manager's own reserved 7P/7Q; no Meet Manager export with one has been seen.
@@ -81,9 +94,9 @@ def hy_code(code, codes):
 def age_groups(spec):
     out = []
     for g in spec.split(","):
-        m = re.fullmatch(r"(\d+)([UO]?)", g.strip())
+        m = re.fullmatch(r"(\d+)\s*(?:-\s*(\d+)|([UO+]?))", g.strip())   # 10U, 11, 14-15, 17O (or 16+)
         n = int(m[1])
-        out.append((0, n) if m[2] == "U" else (n, 200) if m[2] == "O" else (n, n))
+        out.append((n, int(m[2])) if m[2] else (0, n) if m[3] == "U" else (n, 200) if m[3] in ("O", "+") else (n, n))
     return out
 
 
@@ -98,6 +111,11 @@ def first(d1):
 def firsts(d1):
     """The swimmer's first name and preferred name (D1 columns 49-68), e.g. a legal first name and a nickname."""
     return {x for x in (first(d1), re.sub(r"[^a-z]", "", d1[48:68].lower())) if x}
+
+
+def first_full(name):
+    """All of a "Surname, First Middle" name's first names, letters only ("Yu Rui Gordon" -> "yuruigordon")."""
+    return re.sub(r"[^a-z]", "", name.split(",", 1)[1].lower()) if "," in name else ""
 
 
 def first_of(name):
@@ -124,7 +142,8 @@ def main():
     tol = round(float(opt("--tolerance", "0.30")) * 100)
     codes = ar.load_codes(opt("--codes", ar.DQ_CODES))
     groups = age_groups(opt("--age-groups", "10U,11,12,13,14,15,16,17O"))
-    sheets, slips, etd = ar.load(ocr)
+    rnd = (opt("--round", "") or "").upper() or None
+    sheets, slips, etd, races, nprelim = ar.load_round(ocr, gen7, rnd)
     not_entered = []   # --not-entered: swims by swimmers not entered in the race
     if opt("--fixes", None):   # watches accepted or captured by hand, swimmers chosen for written-in names
         ar.apply_hand_fixes(sheets, opt("--fixes", None))
@@ -133,12 +152,15 @@ def main():
     events = ar.parse_events(opt("--events", None))
     ar.HAND_EVENTS.update(ar.parse_events(opt("--hand-times", None)) or [])
     ar.WATCHES_OVER_PAD = "--watches-over-pad" in sys.argv   # the rule before 1.6.13 (see audit_report.py)
-    audit = ar.Audit(sheets, slips, etd, ar.gen7_report.races(gen7), tol, codes, assigned, events)
+    audit = ar.Audit(sheets, slips, etd, races, tol, codes, assigned, events)
 
     # RESULTS may be "-" (or the entries export itself): the header and the result line's layout are then made from
     # the entries export, so Meet Manager's merge results export isn't needed.
     tpl = read(entries if template == "-" else template)
-    base = next((ln for ln in tpl if ln.startswith("E2") and ln[12] == " " and ln[11] == "L"), None)
+    # The meet's course is B2 column 99 (L long course, S short course, Y yards): every result is written with it.
+    b2 = next((ln for ln in read(entries) if ln.startswith("B2")), "")
+    course = b2[98:99] if b2[98:99] in ("L", "S", "Y") else "L"
+    base = next((ln for ln in tpl if ln.startswith("E2") and ln[12] == " " and ln[11] == course), None)
     # An entry with no result: no time, no status and heat 0 (a done event's export has the course on it too).
     unseeded = next((ln for ln in tpl if ln.startswith("E2") and ln[3:11].strip() == "0,00" and ln[12] == " "
                      and not ln[20:23].strip("0 ")), None) if base else None
@@ -154,20 +176,67 @@ def main():
                    tm(0) + tm(0) + tm(0) + "  0" + tm(0, 10) + "     0,00     " + meet_date)
         base = put(put(base, 99, "0"), 122, "0")
 
-    # The entries file: C1 (team), D1 (swimmer), E1 (entry) and the E2 with the seeded heat and lane.
+    # The entries file: C1 (team), D1 (swimmer), E1 (entry) and the E2 with the seeded heat and lane; relay teams are
+    # F1 (team), F2 (seeded heat and lane) and F3 (its swimmers). A prelims/finals event's entries have an E2P line
+    # (prelims seeding) and, once finals are seeded, an E2F; --round picks the line. A swim-off (E1 event "306S") is
+    # seeded in its own heats, which follow the event's prelim heats (Gen7 times it as an extra prelims heat).
     swims, c1, d1 = [], None, None
     ent = read(entries)
+    pf_events = {hy3.event_of(ln[38:42])[0] for i, ln in enumerate(ent) if ln.startswith(("E1", "F1"))
+                 and any(x.startswith(("E2P", "F2P")) for x in ent[i + 1:i + 3])}
+    nprelim_ent = {}
+    cur = None
+    for ln in ent:
+        if ln.startswith("E1"):
+            cur = hy3.event_of(ln[38:42])
+        elif ln.startswith("E2P") and cur and ln[20:23].strip().isdigit():
+            nprelim_ent[cur[0]] = max(nprelim_ent.get(cur[0], 0), int(ln[20:23]))
     for i, ln in enumerate(ent):
         if ln.startswith("C1"):
             c1 = ln
         elif ln.startswith("D1"):
             d1 = ln
-        elif ln.startswith("E1"):
-            seed = ent[i + 1] if i + 1 < len(ent) and ent[i + 1].startswith("E2") else ""
+        elif ln.startswith(("E1", "F1")):
+            relay = ln.startswith("F1")
+            ev, off = hy3.event_of(ln[38:42])
+            follow = []
+            for x in ent[i + 1:]:
+                if not x.startswith(("E2", "F2", "F3", "G1")):
+                    break
+                follow.append(x)
+            res_lines = [x for x in follow if x.startswith(("E2", "F2"))]
+            if rnd and off:
+                if rnd == "F":
+                    continue   # a swim-off belongs to the prelims
+                seed = res_lines[0] if res_lines else ""
+            elif rnd and ev in pf_events:
+                seed = next((x for x in res_lines if x[2:3] == rnd), "")
+            else:
+                seed = res_lines[0] if res_lines else ""
             heat = int(seed[20:23] or 0) if seed[20:23].strip() else 0
             lane = int(seed[23:26] or 0) if seed[23:26].strip() else 0
-            swims.append({"c1": c1, "d1": d1, "e1": ln, "event": int(ln[38:42]), "heat": heat, "lane": lane,
-                          "age": int(d1[96:99]), "time": 0, "status": "", "problems": []})
+            if off and heat:
+                heat += max(nprelim.get(ev, 0), nprelim_ent.get(ev, 0))
+            swims.append({"c1": c1, "d1": None if relay else d1, "e1": ln, "event": ev, "heat": heat, "lane": lane,
+                          "age": -1 if relay else int(d1[96:99]), "time": 0, "status": "", "problems": [],
+                          "relay": relay, "swimOff": off, "f3": [x for x in follow if x.startswith("F3")],
+                          "nprelim": max(nprelim.get(ev, 0), nprelim_ent.get(ev, 0)),
+                          "e2": {x[2:3]: x for x in res_lines}})
+    # The final of a prelims/finals event is written with every swimmer's prelims result too (Meet Manager's E2P line,
+    # from --prelims: the merge results written for the event's prelims), so the finals file has everyone who swam
+    # the event: finalists with both rounds, the others with their prelims result and an empty E2F.
+    prelims = {}
+    prelims_files = [args[i + 1] for i, a in enumerate(args[:-1]) if a == "--prelims"]   # one per event, or more
+    for pf_file in prelims_files if rnd == "F" else []:
+        cur = None
+        for ln in read(pf_file):
+            if ln.startswith(("E1", "F1")):
+                cur = (ln[2:8].strip(), ln[38:42].strip())
+            elif ln.startswith(("E2P", "F2P")) and cur:
+                prelims[cur] = ln[:128]
+    if rnd == "F" and events and any(e in pf_events for e in events) and not opt("--prelims", None):
+        sys.exit("The final of a prelims/finals event needs --prelims PRELIMS_MERGE.hy3 (the merge results written "
+                 "for its prelims), so every swimmer's prelims result goes in the file too")
 
     all_swims = swims
     if events:
@@ -188,9 +257,10 @@ def main():
                 name = row["swimmerName"]
                 if not name or (e, h, ln) in taken:
                     continue
-                pool = [s for s in no_seed if s["event"] == e and not s["heat"]
+                pool = [s for s in no_seed if s["event"] == e and not s["heat"] and not s.get("relay")
                         and surname(s["d1"][8:28]) == surname(name)]
-                cand = [s for s in pool if first_of(name) in firsts(s["d1"])] or (pool if len(pool) == 1 else [])
+                cand = [s for s in pool if first_full(name) in firsts(s["d1"])] or \
+                    [s for s in pool if first_of(name) in firsts(s["d1"])] or (pool if len(pool) == 1 else [])
                 if len(cand) == 1:
                     cand[0]["heat"], cand[0]["lane"] = h, ln
                     taken.add((e, h, ln))
@@ -202,13 +272,13 @@ def main():
             problems.append(f"{u}: no entry matches the lane sheet's swimmer, so it couldn't be seeded")
     # A lane sheet swimmer other than the one seeded there: if they have an entry in the event, the swim is theirs.
     for s in swims:
-        if not s["heat"]:
+        if not s["heat"] or s.get("relay"):
             continue
         sheet = sheets.get((s["event"], s["lane"]))
         row = sheet["rows"][s["heat"] - 1] if sheet and s["heat"] <= len(sheet["rows"]) else None
         if not row or not row["swimmerName"] or surname(row["swimmerName"]) == surname(s["d1"][8:28]):
             continue
-        swap = [o for o in swims if o["event"] == s["event"] and surname(o["d1"][8:28]) == surname(row["swimmerName"])
+        swap = [o for o in swims if o["event"] == s["event"] and not o.get("relay") and surname(o["d1"][8:28]) == surname(row["swimmerName"])
                 and first_of(row["swimmerName"]) in firsts(o["d1"])]
         if len(swap) == 1:
             o = swap[0]
@@ -280,8 +350,8 @@ def main():
             continue
         src = next((s for s in all_swims if (s["event"], s["heat"], s["lane"]) == (e, h, ln)), None)
         who_id = (f.get("swimmer") or {}).get("id") if isinstance(f.get("swimmer"), dict) else None
-        sid = src["d1"][2:8] if src else None
-        target = next((s for s in all_swims if s["event"] == other
+        sid = src["d1"][2:8] if src and src["d1"] else None
+        target = next((s for s in all_swims if s["event"] == other and s["d1"]
                        and (s["d1"][2:8] == sid or (who_id and s["d1"][2:8].replace(" ", "") == who_id.replace(" ", "")))), None)
         who = f"E{e} H{h} L{ln}"
         if not target:
@@ -303,7 +373,7 @@ def main():
         res = audit.lane_result(*key)
         row = res["row"]
         who = f"E{s['event']} H{s['heat']} L{s['lane']}"
-        if row and row["swimmerName"] and surname(row["swimmerName"]) != surname(s["d1"][8:28]):
+        if row and row["swimmerName"] and s["d1"] and surname(row["swimmerName"]) != surname(s["d1"][8:28]):
             problems.append(f"{who}: the lane sheet swimmer doesn't match the seeded entry; entry kept, check it")
         s["res"] = res
         dq = [sl for sl in slips if (sl["eventNumber"], sl["heat"], sl["lane"]) == key]
@@ -370,76 +440,117 @@ def main():
         print(f"Applied {applied} result fix{'es' if applied != 1 else ''} (time, no-show, DQ) from {opt('--fixes', None)}")
 
     def group(s):
-        return next((i for i, (lo, hi) in enumerate(groups) if lo <= s["age"] <= hi), -1)
+        # In prelims Meet Manager places multiclass swimmers (D1 column 102 "%") on their own, as they swim their
+        # own final.
+        if rnd == "P" and s["d1"] and s["d1"][101:102] == "%":
+            return "multiclass"
+        g = next((i for i, (lo, hi) in enumerate(groups) if lo <= s["age"] <= hi), -1)
+        if g < 0 and rnd and groups and s["age"] >= 0:   # an age outside the groups counts in the last, as in Meet Manager
+            g = len(groups) - 1
+        return g
 
-    for s, p in ranks(swims, lambda s: (s["event"], group(s))):
+    for s, p in ranks(swims, lambda s: (s["event"], group(s), bool(s.get("swimOff")))):
         s["place"] = p
     for s, p in ranks(swims, lambda s: (s["event"], s["heat"])):
         s["heatPlace"] = p
+    for s in swims:
+        # A final of a prelims/finals event is swum as one heat per age group (and one for multiclass), and a
+        # swim-off on its own: the place is the place in the heat.
+        if s.get("swimOff") or (rnd == "F" and s["event"] in pf_events):
+            s["place"] = s.get("heatPlace", 0)
+    # The day the swims were swum (the start of their Gen7 races), else the meet's first day.
+    sdate = session_date([s["res"]["race"] for s in swims if s.get("res") and s["res"].get("race")]) or meet_date
+
+    def empty_line():
+        e2 = unseeded
+        if not e2:
+            e2 = put(put(put(base, 3, tm(0)), 12, "   "), 20, f"{0:3d}{0:3d}{0:3d}{0:4d}")
+            for k in range(3):
+                e2 = put(e2, 36 + 8 * k, tm(0))
+            e2 = put(put(e2, 63, tm(0, 10)), 95, " ")
+        return put(put(put(e2, 87, sdate), 11, course), 99, "0")
 
     lines = [out_line(stamp(tpl[0]))] + [out_line(ln) for ln in tpl[1:3]]
-    for s in sorted(swims, key=lambda s: s["event"]):
+    for s in sorted(swims, key=lambda s: (s["event"], bool(s.get("swimOff")))):
+        relay = bool(s.get("relay"))
+        tag = "F2" if relay else "E2"
         # E1 column 32 is the event's status in Meet Manager: 1 seeded, S scored, A done. Every event is done.
-        lines += [out_line(s["c1"]), out_line(s["d1"]), out_line(put(s["e1"], 31, "A"))]
+        lines += [out_line(s["c1"])] + ([] if relay else [out_line(s["d1"])]) + [out_line(put(s["e1"], 31, "A"))]
         # In a done event Meet Manager writes the course on every result, and a 0 in column 100.
         # An entry scratched in Meet Manager (E1 column 80 "Y") that didn't swim gets no result, as Meet Manager has
         # it, not a no-show; one that swam keeps its result (the audit lists it to check the scratch).
         scratched = s["e1"][79:80] == "Y"
+        name = (s["d1"][8:28].strip() + ", " + (s["d1"][48:68].strip() or s["d1"][28:48].strip())) if s["d1"] \
+            else s["e1"][2:8].strip()
         if scratched and s["heat"] and s.get("res") and s["res"]["final"] is not None:   # swam, though scratched
             not_entered.append({"event": s["event"], "heat": s["heat"], "lane": s["lane"], "kind": "scratched",
-                                "noSwim": s["status"] == "R",
-                                "name": s["d1"][8:28].strip() + ", " + (s["d1"][48:68].strip() or s["d1"][28:48].strip()),
+                                "noSwim": s["status"] == "R", "name": name,
                                 "text": "Scratched in Meet Manager but swam"})
         if scratched and s["heat"] and s["status"] == "R":
             problems.append(f"E{s['event']} H{s['heat']} L{s['lane']}: scratched in the entries and didn't swim; "
                             f"written with no result")
         elif scratched and s["heat"] and s["time"]:
             problems.append(f"E{s['event']} H{s['heat']} L{s['lane']}: scratched in the entries but swam; result kept")
+        splits = []
         if not s["heat"] or (scratched and s["status"] == "R"):
-            e2 = unseeded
-            if not e2:
-                e2 = put(put(put(base, 3, tm(0)), 12, "   "), 20, f"{0:3d}{0:3d}{0:3d}{0:4d}")
+            e2 = empty_line()
+        else:
+            res = s["res"]
+            # A swim-off is written in its own heats (Meet Manager's event "306S", heat 1 ...).
+            heat = s["heat"] - s.get("nprelim", 0) if s.get("swimOff") else s["heat"]
+            e2 = put(base, 3, tm(s["time"]))
+            e2 = put(e2, 11, course)
+            e2 = put(e2, 12, (s["status"] + s.get("dq", "")).ljust(3))
+            e2 = put(e2, 20, f"{heat:3d}{s['lane']:3d}{s.get('heatPlace', 0):3d}{s.get('place', 0):4d}")
+            # The SW times go in only when the final time comes from them, or TP was kept in doubt; otherwise the Gen7
+            # buttons, as Meet Manager writes them for a pad time.
+            from_tp = res["tp"] is not None and res["final"] == res["tp"] and not res["swOverride"]
+            use_sw = res["sw"] and (not from_tp or res["swDoubt"])
+            backups = button_times(res)
+            if use_sw:
+                # The SW times fill the last backups (two SW times in backups 2 and 3, one in backup 3), so it is plain
+                # which backups are watches; PB, when there is one, goes in backup 1.
+                sw = [v for _, v, _ in res["sw"]][:3]
+                backups = [int(res["pb"] or 0)] * (len(sw) < 3) + [0] * (len(sw) == 1) + sw
+            # TP with no PB time to back it: the SW median goes in as backup 1.
+            if res["swBackup"]:
+                backups = [int(res["median"])]
+            # TP backed by the SW median but not PB: PB as backup 1, the SW median as backup 2.
+            elif res["swBackup2"]:
+                backups = [res["pb"], int(res["median"])]
+            for k in range(3):
+                e2 = put(e2, 36 + 8 * k, tm(backups[k] if k < len(backups) else 0))
+            # A pad time less than half the final time is a stray touch, which Meet Manager drops.
+            tp = res["tp"] if res["tp"] and s["time"] and res["tp"] * 2 >= s["time"] else 0
+            e2 = put(e2, 63, tm(tp, 10))
+            e2 = put(e2, 87, sdate)
+            e2 = put(e2, 99, "0")
+            e2 = put(e2, 95, "A" if s["time"] and s["time"] != res["tp"] and s["status"] != "R" else " ")
+            if s["status"] == "R":
                 for k in range(3):
                     e2 = put(e2, 36 + 8 * k, tm(0))
-                e2 = put(put(e2, 63, tm(0, 10)), 95, " ")
-            lines.append(out_line(put(put(put(e2, 87, meet_date), 11, "L"), 99, "0")))
-            continue
-        res = s["res"]
-        e2 = put(base, 3, tm(s["time"]))
-        e2 = put(e2, 11, "L")
-        e2 = put(e2, 12, (s["status"] + s.get("dq", "")).ljust(3))
-        e2 = put(e2, 20, f"{s['heat']:3d}{s['lane']:3d}{s.get('heatPlace', 0):3d}{s.get('place', 0):4d}")
-        # The SW times go in only when the final time comes from them, or TP was kept in doubt; otherwise the Gen7
-        # buttons, as Meet Manager writes them for a pad time.
-        from_tp = res["tp"] is not None and res["final"] == res["tp"] and not res["swOverride"]
-        use_sw = res["sw"] and (not from_tp or res["swDoubt"])
-        backups = button_times(res)
-        if use_sw:
-            # The SW times fill the last backups (two SW times in backups 2 and 3, one in backup 3), so it is plain
-            # which backups are watches; PB, when there is one, goes in backup 1.
-            sw = [v for _, v, _ in res["sw"]][:3]
-            backups = [int(res["pb"] or 0)] * (len(sw) < 3) + [0] * (len(sw) == 1) + sw
-        # TP with no PB time to back it: the SW median goes in as backup 1.
-        if res["swBackup"]:
-            backups = [int(res["median"])]
-        # TP backed by the SW median but not PB: PB as backup 1, the SW median as backup 2.
-        elif res["swBackup2"]:
-            backups = [res["pb"], int(res["median"])]
-        for k in range(3):
-            e2 = put(e2, 36 + 8 * k, tm(backups[k] if k < len(backups) else 0))
-        # A pad time less than half the final time is a stray touch, which Meet Manager drops.
-        tp = res["tp"] if res["tp"] and s["time"] and res["tp"] * 2 >= s["time"] else 0
-        e2 = put(e2, 63, tm(tp, 10))
-        e2 = put(e2, 87, meet_date)
-        e2 = put(e2, 99, "0")
-        e2 = put(e2, 95, "A" if s["time"] and s["time"] != res["tp"] and s["status"] != "R" else " ")
-        if s["status"] == "R":
-            for k in range(3):
-                e2 = put(e2, 36 + 8 * k, tm(0))
-            e2 = put(e2, 63, tm(0, 10))
-        lines.append(out_line(e2))
-        lines += [out_line(g) for g in split_lines(res, s["event"], audit, s["status"] == "R")]
-
+                e2 = put(e2, 63, tm(0, 10))
+            splits = [out_line(g) for g in split_lines(res, s["event"], audit, s["status"] == "R")]
+        # The round: P for the prelims of a prelims/finals event, F otherwise (finals, timed finals, swim-offs).
+        pf = s["event"] in pf_events and not s.get("swimOff")
+        rc = "P" if rnd == "P" and pf else "F"
+        if rc == "P":   # before the final Meet Manager writes an empty E2F line ahead of the prelims result
+            lines.append(out_line(put(empty_line(), 0, tag + "F")))
+        if relay:   # a relay's result (F2) has its date in columns 103-110 and nothing in 88-102
+            e2 = put(put(e2, 87, " " * 15), 102, e2[87:95])
+        lines.append(out_line(put(e2, 0, tag + rc)))
+        lines += [out_line(x) for x in s.get("f3", [])]
+        lines += splits
+        if rnd == "F" and pf:   # the swimmer's prelims result, so the file has both rounds
+            key = (s["e1"][2:8].strip(), s["e1"][38:42].strip())
+            got = prelims.get(key)
+            if got is None:
+                got = s["e2"].get("P")
+                if got:
+                    problems.append(f"E{s['event']} {name}: no prelims result in the --prelims file; the entries "
+                                    f"export's prelims line is written instead")
+            if got:
+                lines.append(out_line(put(got, 0, tag + "P")))
     pathlib.Path(out).write_bytes(("\r\n".join(lines) + "\r\n").encode("latin-1"))
     def shown(s):   # a scratched entry that didn't swim is written with no result, like one not seeded
         return "-" if not s["heat"] or (s["e1"][79:80] == "Y" and s["status"] == "R") else s["status"]
@@ -459,6 +570,18 @@ def stamp(a1):
     now = datetime.now()
     text = f"{now:%m%d%Y} {now.strftime('%I:%M %p').lstrip('0').rjust(len(m[0]) - 9)}"
     return a1[:m.start()] + text.ljust(len(m[0])) + a1[m.end():]
+
+
+def session_date(races):
+    """The day most of these Gen7 races started, as MMDDYYYY ("Saturday, 21 November 2026 15:25:33"), or None."""
+    days = []
+    for r in races:
+        try:
+            days.append(datetime.strptime(" ".join((r.get("startTime") or "").split(",", 1)[-1].split()[:3]),
+                                          "%d %B %Y").strftime("%m%d%Y"))
+        except ValueError:
+            pass
+    return max(set(days), key=days.count) if days else None
 
 
 def button_times(res):

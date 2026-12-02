@@ -3,8 +3,12 @@
 
 Usage: original_sheets.py ORIGINAL.pdf [EVENT [LANE]]
 
-Prints JSON: a list of sheets {page, meetName, meetDate, eventNumber, eventDescription, lane, rows}, each row
-{heat, swimmerName, age, classification, team, seedTime} with "" where nothing is printed. Field values follow
+Prints JSON: a list of sheets {page, meetName, meetDate, eventNumber, round, eventDescription, lane, rows}, each row
+{heat, swimmerName, age, classification, team, seedTime} with "" where nothing is printed. round is the round in the
+printed title: "P" (... Prelims), "F" (... Finals), "S" (a swim-off: event "306S" or ... Swim-off), else "". EVENT may
+name the round too ("101P", "306S"). A relay's row has the team as swimmerName and its swimmers in "relay"
+({team, letter, legs: [{leg, name, age}]}), from the line Meet Manager prints under it ("1) Doe, John 14 2) ...").
+A multi-day meet's header ("Meet - 2026/09/04 to 2026/09/06") gives the first day as meetDate. Field values follow
 galaaudit.ocr.OriginalLaneSheets, so they can be copied straight into a lane-sheet cache file.
 Needs pdftotext (poppler-utils).
 """
@@ -13,8 +17,9 @@ import re
 import subprocess
 import sys
 
-MEET = re.compile(r"^(.*?) - (\d{4}/\d{2}/\d{2})$")
-EVENT = re.compile(r"^Event (\d+) (.*?)(?:\s{2,}Soft Touch \?)?$")
+MEET = re.compile(r"^(.*?) - (\d{4}/\d{2}/\d{2})(?: to \d{4}/\d{2}/\d{2})?$")
+EVENT = re.compile(r"^Event (\d+)([A-Z]?) (.*?)(?:\s{2,}Soft Touch \?)?$")
+LEGS = re.compile(r"(?:^|\s)([1-4])\)\s*")
 ROW = re.compile(r"^Lane (\d+)\s+Heat (\d+)\s*(.*)$")
 # "Doe, John 17", with a para sport class "Roe, Sam M SB6 21", and in a mixed event the sex before the age ("Doe,
 # John W10"). A long name pushes the team against the age ("Doe, John V W9OLDE-JH"), or the team and seed time onto
@@ -47,6 +52,25 @@ def row(heat, rest):
     return out
 
 
+def round_of(event_letter, description):
+    d = description.lower()
+    if event_letter == "S" or re.search(r"swim[ -]?off", d):
+        return "S"
+    return "P" if re.search(r"\bprelims?$", d) else "F" if re.search(r"\bfinals?$", d) else ""
+
+
+def legs(line):
+    """'1) Du Toit, Francois 14 2) Gallant Da Silva, Emma L 3) ...' -> [{leg, name, age}] (an age pushed off by a long
+    name is left empty)."""
+    parts = LEGS.split(" " + line)
+    out = []
+    for i in range(1, len(parts) - 1, 2):
+        text = parts[i + 1].strip()
+        m = re.match(r"^(.*?)\s+(\d{1,3})$", text)
+        out.append({"leg": int(parts[i]), "name": (m.group(1) if m else text).strip(), "age": m.group(2) if m else ""})
+    return out
+
+
 def sheets(pdf):
     result = []
     for page_no, text in enumerate(page_texts(pdf), start=1):
@@ -59,9 +83,14 @@ def sheets(pdf):
                 meet_name, meet_date = m.group(1), m.group(2)
             elif m := EVENT.match(line):
                 current = {"page": page_no, "meetName": meet_name, "meetDate": meet_date,
-                           "eventNumber": int(m.group(1)), "eventDescription": m.group(2).strip(), "lane": 0,
-                           "rows": []}
+                           "eventNumber": int(m.group(1)), "round": round_of(m.group(2), m.group(3).strip()),
+                           "eventDescription": m.group(3).strip(), "lane": 0, "rows": []}
                 result.append(current)
+            elif current is not None and current["rows"] and line.startswith("1)"):   # a relay's swimmers
+                last = current["rows"][-1]
+                name = last["swimmerName"]
+                last["relay"] = {"team": last["team"].split("-")[0], "letter": name.rsplit(" ", 1)[-1] if " " in name else "",
+                                 "legs": legs(line)}
             elif current is not None and (m := ROW.match(line)):
                 current["lane"] = int(m.group(1))
                 current["rows"].append(row(int(m.group(2)), m.group(3)))
@@ -77,7 +106,8 @@ def main():
         sys.exit(__doc__)
     found = sheets(sys.argv[1])
     if len(sys.argv) > 2:
-        found = [s for s in found if s["eventNumber"] == int(sys.argv[2])]
+        m = re.fullmatch(r"(\d+)([PFS]?)", sys.argv[2].upper())
+        found = [s for s in found if s["eventNumber"] == int(m.group(1)) and (not m.group(2) or s["round"] == m.group(2))]
     if len(sys.argv) > 3:
         found = [s for s in found if s["lane"] == int(sys.argv[3])]
     json.dump(found, sys.stdout, indent=2)

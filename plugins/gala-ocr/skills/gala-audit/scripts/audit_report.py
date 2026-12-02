@@ -3,7 +3,14 @@
 
 Usage: audit_report.py OCR_DIR GEN7 OUT.html [--events 3,5-7] [--hand-times 12] [--fixes FIXES.json] [--times TIMES.json] [--dqs DQS.json] [--ocr-fixes [--checks CHECKS.json]] [--confirmations CONFIRMATIONS.json] [--tolerance 0.30] [--codes DQ_CODES.txt] [--watches-over-pad]
                        [--scans DIR] [--scan-dpi 90] [--scan-quality 40] [--merge OUR_MERGE.hy3]
-                       [--quick-fixes QUICK_FIXES.html]
+                       [--quick-fixes QUICK_FIXES.html] [--round P|F] [--entries ENTRIES.hy3] [--prelims PRELIMS_MERGE.hy3 ...]
+                       [--age-groups 14-15,16O]
+
+Prelims/finals galas (1.7.0): --round keeps that round's lane sheets, DQ slips, ETD heats and Gen7 races ("... Prelims"
+/ "... Finals"); a swim-off's sheets (round S, "-event306S-") follow the prelim heats, as Gen7 times them. With
+--entries, --merge (the final's merge results) and --prelims, a final adds a Finalists section: each age group's heat
+should have its fastest prelims swimmers, and the multiclass heat only multiclass swimmers. With --entries, relay
+events add a Relay teams section: each swimmer in the team's club, of the event's ages and sex mix, in one team.
 
 GEN7 is the Gen7 session report PDF, or a folder of Gen7's race-by-race PDFs for one session (race numbers are
 matched within the folder, so give one session's races).
@@ -80,8 +87,8 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import gen7_report  # noqa: E402
 import hy3  # noqa: E402
 
-LANE_NAME = re.compile(r"^(?P<scan>.+)-event(?P<event>\d{2,})-lane(?P<lane>\d+)-p(?P<page>\d{3,})\.json$")
-SLIP_NAME = re.compile(r"^(?P<scan>.+)-event(?P<event>\d{2,})-heat(?P<heat>\d+)-lane(?P<lane>\d+)-p(?P<page>\d{3,})\.json$")
+LANE_NAME = re.compile(r"^(?P<scan>.+)-event(?P<event>\d{2,})(?P<round>[PFS]?)-lane(?P<lane>\d+)-p(?P<page>\d{3,})\.json$")
+SLIP_NAME = re.compile(r"^(?P<scan>.+)-event(?P<event>\d{2,})(?P<round>[PFS]?)-heat(?P<heat>\d+)-lane(?P<lane>\d+)-p(?P<page>\d{3,})\.json$")
 ETD_NAME = re.compile(r"^(?P<scan>.+)-p(?P<page>\d{3,})\.json$")
 DQ_CODES = pathlib.Path(__file__).resolve().parents[1] / "data" / "dqcodesFINA.txt"
 # The rule before 1.6.13, for a gala whose results were published with it: --watches-over-pad makes the SW median
@@ -133,6 +140,16 @@ def esc(s):
 
 
 def load(ocr_dir):
+    """The lane sheets {(event, lane): sheet}, DQ slips and ETD heats in OCR_DIR (every round; see load_round)."""
+    return by_round(*load_raw(ocr_dir), [], None)[:3]
+
+
+def load_round(ocr_dir, gen7, rnd=None):
+    """load() for one round (--round P or F), with Gen7's races: (sheets, slips, etd, races, prelim heats by event)."""
+    return by_round(*load_raw(ocr_dir), gen7_report.races(gen7), rnd)
+
+
+def load_raw(ocr_dir):
     sheets, slips, etd = {}, [], {}
     for f in sorted(pathlib.Path(ocr_dir).glob("*.json")):
         data = json.loads(f.read_text(encoding="utf-8"))
@@ -144,11 +161,73 @@ def load(ocr_dir):
             slips.append(data)
         elif m := LANE_NAME.match(f.name):
             data["_scan"], data["_page"] = m["scan"] + ".pdf", int(m["page"])
-            sheets[(data["eventNumber"], data["lane"])] = data
+            if sheet_round(data, m["round"]) == "S":   # a swim-off's sheet: its heats follow the prelims' (see by_round)
+                data["_swimOff"] = True
+                sheets[(data["eventNumber"], data["lane"], "S", f.name)] = data
+            else:
+                sheets[(data["eventNumber"], data["lane"])] = data
         elif ETD_NAME.match(f.name):
             for h in data["heats"]:
                 etd[(h["eventNumber"], h["heat"])] = h
     return sheets, slips, etd
+
+
+def round_of(description):
+    """The round in a Meet Manager or Gen7 event title: "P" (... Prelims), "S" (... Swim-off), "F" (... Finals), or ""."""
+    d = (description or "").strip().lower()
+    return "P" if re.search(r"\b(prelims?|heats)$", d) else "S" if re.search(r"\bswim[ -]?offs?$", d) \
+        else "F" if re.search(r"\bfinals?$", d) else ""
+
+
+def sheet_round(data, from_name=""):
+    """A transcription's round: its "round" field (gala-ocr 1.7.0+), the letter after the event in its file name, or
+    the round in its printed title."""
+    r = (data.get("round") or from_name or "").upper()
+    return r if r in ("P", "F", "S") else round_of(data.get("eventDescription", ""))
+
+
+def by_round(sheets, slips, etd, races, rnd):
+    """Keep one round of a prelims/finals gala (--round P or F): the lane sheets, DQ slips, ETD heats and Gen7 races
+    of that round. Within one round an event number is one set of heats again, so the rest works as for timed finals.
+    A swim-off (round S: Meet Manager's event "306S", which Gen7 times as an extra prelims heat of event 306) belongs
+    to the prelims: its sheets' heats are added after the prelim heats (prelim heats + 1, ...), which is how Gen7
+    numbers it. Without --round (timed finals) nothing is left out, and swim-off sheets are added the same way."""
+    want = (lambda r: r in ("P", "S")) if rnd == "P" else (lambda r: r not in ("P", "S")) if rnd == "F" else (lambda r: True)
+    # Only events that have the round asked for lose the other round's files (a session holds one round of an
+    # event, so this is a safety net; its timed finals are kept whatever --round says).
+    has = {v["eventNumber"] for v in sheets.values() if want(sheet_round(v))} | \
+        {r["eventNumber"] for r in races if want(round_of(r["eventDescription"]) or "F")}
+    other = {v["eventNumber"] for v in sheets.values() if not want(sheet_round(v))} if rnd else set()
+    mixed = has & other
+    keep_ev = lambda e, r: want(r) or e not in mixed  # noqa: E731
+    out = {k: v for k, v in sheets.items() if len(k) == 2 and keep_ev(k[0], sheet_round(v))}
+    nprelim = defaultdict(int)
+    for (e, _), v in out.items():
+        nprelim[e] = max(nprelim[e], len(v["rows"]))
+    if rnd != "F":
+        for k, v in sorted(sheets.items(), key=lambda kv: str(kv[0])):
+            if len(k) != 4:
+                continue
+            e, lane = k[0], k[1]
+            base = out.get((e, lane))
+            if base is None:
+                base = dict(v, rows=[{"heat": h + 1, "status": "NO_SWIMMER", "swimmerName": "", "age": "",
+                                      "classification": "", "team": "", "seedTime": "", "handTimes": [],
+                                      "checkedIn": False, "softTouch": False, "notes": ""} for h in range(nprelim[e])])
+                base.pop("_swimOff", None)
+            base = dict(base, rows=list(base["rows"]) + [dict(r, heat=nprelim[e] + i + 1, swimOff=True)
+                                                       for i, r in enumerate(v["rows"])])
+            base.setdefault("swimOffFrom", nprelim[e])
+            out[(e, lane)] = base
+    slips = [s for s in slips if keep_ev(s["eventNumber"], sheet_round(s))] if rnd else slips
+    for s in slips:
+        if sheet_round(s) == "S":
+            s["heat"] = nprelim[s["eventNumber"]] + s["heat"]
+    etd = {k: h for k, h in etd.items() if keep_ev(h["eventNumber"], (h.get("round") or "F").upper())} if rnd else etd
+    mixed |= {r["eventNumber"] for r in races if want(round_of(r["eventDescription"]) or "F")} & \
+        {r["eventNumber"] for r in races if not want(round_of(r["eventDescription"]) or "F")}
+    races = [r for r in races if keep_ev(r["eventNumber"], round_of(r["eventDescription"]) or "F")] if rnd else races
+    return out, slips, etd, races, dict(nprelim)
 
 
 def parse_events(spec):
@@ -975,7 +1054,7 @@ def quick_fixes(audit, allres, slip_rows, missing, merge=None):
                 if m is None:
                     fixes[(e, h, ln)].append("Swam on the lane sheet but not in the merge file: enter the swim")
                     on_sheet.add((e, h, ln))
-                elif surname_key(row["swimmerName"]) != surname_key(m["surname"]):
+                elif not m.get("relay") and surname_key(row["swimmerName"]) != surname_key(m["surname"]):
                     fixes[(e, h, ln)].append("The lane sheet swimmer is not the one in the merge file: check the swimmer")
                     on_sheet.add((e, h, ln))
         for key, m in merge.items():
@@ -1546,12 +1625,163 @@ def build(audit, tol, scans, merge=None):
     return "\n".join(out), fixes
 
 
+# ---------------------------------------------------------------- prelims/finals and relays (gala-ocr 1.7.0)
+def entries_index(path):
+    """From the entries export: {mmId: {sex, age, team, multiclass, name}}, and the relay teams
+    [{event, team, letter, legs: [mmId...], ages: (lo, hi)}]."""
+    swimmers, relays, c1 = {}, [], ""
+    rows = hy3.lines(path)
+    for i, ln in enumerate(rows):
+        if ln.startswith("C1"):
+            c1 = ln
+        elif ln.startswith("D1"):
+            swimmers[ln[3:8].strip()] = {"sex": ln[2], "age": int(ln[97:99]) if ln[97:99].strip().isdigit() else None,
+                                         "team": c1[2:7].strip(), "multiclass": ln[101:102] == "%",
+                                         "name": ln[8:28].strip() + ", " + (ln[48:68].strip() or ln[28:48].strip())}
+        elif ln.startswith("F1"):
+            ev, _ = hy3.event_of(ln[38:42])
+            legs = []
+            for x in rows[i + 1:i + 4]:
+                if x.startswith("F3"):
+                    legs += [x[k + 1:k + 6].strip() for k in range(2, len(x) - 12, 13) if x[k + 1:k + 6].strip().isdigit()]
+            lo, hi = ln[23:25].strip(), ln[26:29].strip()
+            relays.append({"event": ev, "team": ln[2:7].strip(), "letter": ln[7:8].strip(), "legs": legs,
+                           "ages": (int(lo) if lo.isdigit() else 0, int(hi) if hi.isdigit() and int(hi) < 100 else 200)})
+    return swimmers, relays
+
+
+def relay_findings(audit, entries_path):
+    """Checks of the confirmed relay teams: each swimmer in the team's club, mixed relays two men and two women, ages
+    in the event's group, no swimmer in two teams of one event. [(event, team, text)]."""
+    swimmers, relays = entries_index(entries_path)
+    out = []
+    events = set(audit.events)
+    by_event = defaultdict(list)
+    for r in relays:
+        if r["event"] in events:
+            by_event[r["event"]].append(r)
+    for e, teams in sorted(by_event.items()):
+        desc = audit.events.get(e, "").lower()
+        seen = defaultdict(list)
+        for r in teams:
+            who = f"{r['team']} {r['letter']}".strip()
+            if len(r["legs"]) != 4:
+                out.append((e, who, f"{len(r['legs'])} swimmers declared, not 4"))
+            legs = [swimmers.get(x) for x in r["legs"]]
+            for x, sw in zip(r["legs"], legs):
+                seen[x].append(who)
+                if sw is None:
+                    out.append((e, who, f"swimmer {x} is not in the entries"))
+                    continue
+                if sw["team"] and sw["team"] != r["team"]:
+                    out.append((e, who, f"{sw['name']} is in club {sw['team']}, not {r['team']}"))
+                if sw["age"] is not None and not (r["ages"][0] <= sw["age"] <= r["ages"][1]):
+                    out.append((e, who, f"{sw['name']} is {sw['age']}, outside the event's ages"))
+            sexes = [sw["sex"] for sw in legs if sw]
+            if "mixed" in desc and len(sexes) == 4 and sexes.count("M") != 2:
+                out.append((e, who, f"a mixed relay with {sexes.count('M')} men and {sexes.count('F')} women"))
+            if re.search(r"\b(women|girls)\b", desc) and "M" in sexes or re.search(r"\b(men|boys)\b", desc) and "F" in sexes:
+                out.append((e, who, "a swimmer of the other sex"))
+        for x, ws in seen.items():
+            if len(ws) > 1:
+                out.append((e, ", ".join(ws), f"{(swimmers.get(x) or {}).get('name', x)} is declared in more than one team"))
+    return out
+
+
+def finalist_findings(merge_path, prelims_paths, entries_path, events, groups_spec=""):
+    """A final swum by age group: each age group's heat should hold the fastest prelims swimmers of its group (a valid
+    time, no DQ or no-show), as many as were seeded in it; the multiclass heat only multiclass swimmers, and no
+    multiclass swimmer in an age group's heat. Ties at the cut-off go to a swim-off. [(event, heat, text)]."""
+    swimmers, _ = entries_index(entries_path)
+    finals = [x for x in hy3.entries(merge_path, "F") if x["event"] in events and not x["swimOff"] and not x["relay"]]
+    prelim = {}
+    for p in prelims_paths:
+        for x in hy3.entries(p, "P"):
+            if not x["swimOff"] and not x["relay"]:
+                prelim[(x["id"], x["event"])] = x
+    swim_off = {}
+    for p in prelims_paths:
+        for x in hy3.entries(p, "P"):
+            if x["swimOff"] and x["time"] and not x["status"]:
+                swim_off[(x["id"], x["event"])] = x["time"]
+    groups = []
+    for g in (groups_spec or "").split(","):
+        m = re.fullmatch(r"\s*(\d+)\s*(?:-\s*(\d+)|([UO+]?))\s*", g)
+        if m:
+            n = int(m[1])
+            groups.append((n, int(m[2])) if m[2] else (0, n) if m[3] == "U" else (n, 200) if m[3] in ("O", "+") else (n, n))
+    out = []
+    for e in sorted({x["event"] for x in finals}):
+        heats = defaultdict(list)
+        for x in finals:
+            if x["event"] == e and x["heat"]:
+                heats[x["heat"]].append(x)
+        for h, seeded in sorted(heats.items()):
+            info = [swimmers.get(x["id"].split()[-1].strip(), {}) for x in seeded]
+            mc = [i.get("multiclass") for i in info]
+            if all(mc):
+                for x in seeded:
+                    if (x["id"], e) not in prelim or not prelim[(x["id"], e)]["time"]:
+                        out.append((e, h, f"{x['surname']}, {x['first']} is in the multiclass final but has no prelims swim"))
+                continue
+            for x, i in zip(seeded, info):
+                if i.get("multiclass"):
+                    out.append((e, h, f"{x['surname']}, {x['first']} is multiclass but in an age group's final"))
+            ages = [i.get("age") for i, m in zip(info, mc) if not m and i.get("age") is not None]
+            if not ages:
+                continue
+            if groups:
+                g = next((gr for gr in groups if gr[0] <= max(set(ages), key=ages.count) <= gr[1]), groups[-1])
+            else:   # the group is read from the heat: its swimmers' ages
+                g = (min(ages), 200 if h == max(k for k, v in heats.items() if not all(
+                    swimmers.get(y["id"].split()[-1].strip(), {}).get("multiclass") for y in v)) else max(ages))
+            last = groups and g == groups[-1]
+            pool = []
+            for (sid, ev), x in prelim.items():
+                i = swimmers.get(sid.split()[-1].strip(), {})
+                if ev != e or i.get("multiclass") or not x["time"] or x["status"]:
+                    continue
+                age = i.get("age")
+                inside = age is not None and g[0] <= age <= g[1]
+                if groups and not inside and last and age is not None and not any(a <= age <= b for a, b in groups):
+                    inside = True   # an age outside every group counts in the last, as in Meet Manager
+                if inside:
+                    pool.append((x["time"], swim_off.get((sid, ev), 0), sid, x))
+            pool.sort(key=lambda t: (t[0], t[1] or 10 ** 9))
+            want = {t[2] for t in pool[:len(seeded)]}
+            got = {x["id"] for x in seeded}
+            cut = pool[len(seeded) - 1][0] if len(pool) >= len(seeded) and seeded else None
+            label = f"{g[0]}-{g[1]}" if g[1] < 200 else f"{g[0]} & over"
+            for t in pool:
+                if t[2] in want - got:
+                    tie = " (tied at the cut-off: a swim-off?)" if t[0] == cut else ""
+                    out.append((e, h, f"{t[3]['surname']}, {t[3]['first']} ({fmt(t[0])} in the prelims) should be in "
+                                      f"the {label} final but isn't{tie}: scratched from the final? (check it; Meet Manager marks a scratch "
+                                      f"with S on the prelims result)"))
+            for x in seeded:
+                if x["id"] not in want:
+                    p = prelim.get((x["id"], e))
+                    out.append((e, h, f"{x['surname']}, {x['first']} is in the {label} final but isn't among its "
+                                      f"{len(seeded)} fastest prelims swimmers" + (f" ({fmt(p['time'])} in the prelims)" if p and p["time"] else "")))
+    return out
+
+
+def findings_section(title, sid, rows, what):
+    if not rows:
+        body = f"<p>No problems found: {esc(what)}.</p>"
+    else:
+        body = "<table><tr><th>Event</th><th>" + ("Heat" if sid == "finalists" else "Team") + "</th><th>Finding</th></tr>" + "".join(
+            f"<tr><td>{esc(str(a))}</td><td>{esc(str(b))}</td><td>{esc(c)}</td></tr>" for a, b, c in rows) + "</table>"
+    return section(sid, f"{title} ({len(rows)})", body)
+
+
 def main():
     args = sys.argv[1:]
     if len(args) < 3:
         sys.exit(__doc__)
     tol = round(float(args[args.index("--tolerance") + 1]) * 100) if "--tolerance" in args else 30
-    sheets, slips, etd = load(args[0])
+    rnd = args[args.index("--round") + 1].upper() if "--round" in args else None
+    sheets, slips, etd, races, nprelim = load_round(args[0], args[1], rnd)
     if "--fixes" in args:
         print(f"Applied {apply_hand_fixes(sheets, args[args.index('--fixes') + 1])} lane sheet fixes made by hand")
     codes = load_codes(args[args.index("--codes") + 1] if "--codes" in args else DQ_CODES)
@@ -1571,12 +1801,32 @@ def main():
     OCR_FIXES = "--ocr-fixes" in args
     if "--hand-times" in args:
         HAND_EVENTS.update(parse_events(args[args.index("--hand-times") + 1]) or [])
-    audit = Audit(sheets, slips, etd, gen7_report.races(args[1]), tol, codes, assigned, events)
+    audit = Audit(sheets, slips, etd, races, tol, codes, assigned, events)
+    audit.round, audit.nprelim = rnd, nprelim
     if not audit.sheets:
         sys.exit("No lane sheets" + (" for events %s" % args[args.index("--events") + 1] if events else "")
                  + " in " + args[0])
-    merge = hy3.by_swim(args[args.index("--merge") + 1]) if "--merge" in args else None
+    merge = hy3.by_swim(args[args.index("--merge") + 1], rnd, nprelim) if "--merge" in args else None
     page, fixes = build(audit, tol, scans, merge)
+    # Prelims/finals galas and relays (1.7.0): the finalists of each age group's final, and the relay teams.
+    extra = ""
+    ent = args[args.index("--entries") + 1] if "--entries" in args else None
+    prelims_paths = [args[i + 1] for i, a in enumerate(args[:-1]) if a == "--prelims"]
+    if ent and rnd == "F" and "--merge" in args and prelims_paths:
+        rows = finalist_findings(args[args.index("--merge") + 1], prelims_paths, ent, set(audit.events),
+                                 args[args.index("--age-groups") + 1] if "--age-groups" in args else "")
+        for r in rows:
+            print("Finalists: E%s H%s %s" % r)
+        extra += findings_section("Finalists", "finalists", rows,
+                                  "each age group's final has its fastest prelims swimmers, and multiclass swimmers their own")
+    if ent and any(r["event"] in audit.events for r in entries_index(ent)[1]):
+        rows = relay_findings(audit, ent)
+        for r in rows:
+            print("Relay team: E%s %s: %s" % r)
+        extra += findings_section("Relay teams", "relays", rows,
+                                  "every swimmer in the team's club, of the event's ages and sex mix, and in one team")
+    if extra:
+        page = page.replace("</body>", extra + "</body>", 1) if "</body>" in page else page + extra
     if "--times" in args:   # every swim's times, for tools that show them (the gala audit portal)
         f = lambda v: fmt(v) if v is not None else ""  # noqa: E731
         slip_at = {(s["eventNumber"], s["heat"], s["lane"]) for s in audit.slips}

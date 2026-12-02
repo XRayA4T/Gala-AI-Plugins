@@ -39,9 +39,18 @@ def main():
                             f"{prev['raceNumber']} (E{prev['eventNumber']} H{prev['heat']}); out of order")
 
     written = {h["raceNumber"] for h in numbered}
+    # A swim-off isn't in the programme: Gen7 times it as an extra prelims heat (a heat past the event's last one in
+    # the programme), so its race has no number written and that is not a problem.
+    last_heat = {}
+    for h in heats:
+        last_heat[h["eventNumber"]] = max(last_heat.get(h["eventNumber"], 0), h["heat"])
     for n, r in sorted(races.items()):
         finished = any(ln["time"] or ln["offTime"] for ln in r["lanes"])
-        if n not in written and finished:
+        swim_off = re.search(r"(?i)\bprelims?$", r["eventDescription"] or "") and r["eventNumber"] in last_heat \
+            and r["heat"] > last_heat[r["eventNumber"]]
+        if n not in written and finished and swim_off:
+            print(f"race {n} (E{r['eventNumber']} H{r['heat']}) is a swim-off (not in the programme)")
+        elif n not in written and finished:
             problems.append(f"race {n} (E{r['eventNumber']} H{r['heat']}) has finishes but no heat has its number")
         if n in written and not finished:
             problems.append(f"race {n} (E{r['eventNumber']} H{r['heat']}) has no finishes but is written on a heat")

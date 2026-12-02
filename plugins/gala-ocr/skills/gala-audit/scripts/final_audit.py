@@ -168,7 +168,7 @@ def exceptions(ours, final, printed, codes):
 
 
 def build(ours_path, final_path, changed, fixes, codes, results=None):
-    ours = hy3.entries(ours_path)
+    ours = hy3.entries(ours_path, RND)
     meet = hy3.lines(final_path)[1][2:47].strip()
     fix_keys = {(f["event"], f["heat"], f["lane"]): f for f in fixes or []}
 
@@ -214,7 +214,7 @@ def build(ours_path, final_path, changed, fixes, codes, results=None):
                                         + '</table></div>' if rows else '<p class="muted">None: the final results '
                                         'are the same as ours.</p>')]
     if results:
-        ex = exceptions(ours, hy3.entries(final_path), printed_results(results), codes)
+        ex = exceptions(ours, hy3.entries(final_path, RND), printed_results(results), codes)
         rrows = "".join(f'<tr><td>{e}</td><td>{h or ""}</td><td>{ln or ""}</td>'
                         f'<td>{ar.esc(w["surname"] + ", " + w["first"])}</td><td>{ar.esc(w["team"])}</td>'
                         f'<td class="t">{ar.esc(x)}</td><td class="t">{ar.esc(y)}</td><td class="t">{ar.esc(z)}</td>'
@@ -233,18 +233,25 @@ def build(ours_path, final_path, changed, fixes, codes, results=None):
     return "\n".join(out)
 
 
+# --round P|F (a prelims/finals gala, gala-ocr 1.7.0): compare that round's result of each entry (both files have an
+# E2F and an E2P line for a prelims/finals event).
+RND = None
+
+
 def main():
     args = sys.argv[1:]
     if len(args) < 3:
         sys.exit(__doc__)
     opt = lambda k: args[args.index(k) + 1] if k in args else None  # noqa: E731
+    global RND
+    RND = (opt("--round") or "").upper() or None
     codes = ar.load_codes(opt("--codes") or ar.DQ_CODES)
     fixes = json.loads(pathlib.Path(opt("--quick-fixes")).read_text(encoding="utf-8")) if opt("--quick-fixes") else None
-    changed = changes(hy3.entries(args[0]), hy3.entries(args[1]))
+    changed = changes(hy3.entries(args[0], RND), hy3.entries(args[1], RND))
     results = opt("--results")
     pathlib.Path(args[2]).write_text(build(args[0], args[1], changed, fixes, codes, results), encoding="utf-8")
     counts = Counter(k for k, _, _ in changed)
-    ex = (f", {len(exceptions(hy3.entries(args[0]), hy3.entries(args[1]), printed_results(results), codes))} "
+    ex = (f", {len(exceptions(hy3.entries(args[0], RND), hy3.entries(args[1], RND), printed_results(results), codes))} "
           f"results exceptions") if results else ""
     print(f"Wrote {args[2]}: {len(changed)} changes" + "".join(f", {counts[k]} {k.lower()}" for k in KINDS if counts[k]) + ex)
 

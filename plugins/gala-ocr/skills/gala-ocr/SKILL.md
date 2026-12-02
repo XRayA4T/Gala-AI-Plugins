@@ -276,6 +276,35 @@ another file that looks likely. For each page not yet done:
 
 `meetName` is the meet name as printed in the page heading (`"CGA Summer 2 - 2026"`).
 
+## Prelims/finals galas, swim-offs and relays (1.7.0)
+
+A gala with prelims and finals swims an event twice: the **prelims** (heats, "... Prelims" in the printed title) in
+one session and its **final** ("... Finals") in a later one. Timed finals also print "Finals". A **swim-off** breaks a
+tie at the cut-off for the final: Meet Manager prints it as event `306S` ("... Swim-off"), and Gen7 times it as an
+extra prelims heat of event 306. The ETD programme doesn't list swim-offs.
+
+- **`round`** on every lane sheet, DQ slip and ETD heat: `"P"` prelims, `"F"` finals (timed finals too), `"S"` a
+  swim-off, from the printed title (`original_sheets.py` gives it). Files without it are read as before.
+- **A swim-off's files** have an `S` after the event: `<scan>-event306S-lane4-p001.json` (`eventNumber` 306,
+  `round` "S", its own heats from 1 as printed). Prelims and finals files are named as usual: one session has one
+  round of an event, and the session's folder keeps them apart.
+- **Finals lane sheets** print the prelim times as seed times; the age group isn't printed on them (heat 1 is
+  usually the younger group's final).
+- **ETD programme of a finals session**: each heat header prints the age group ("Heat 1 14-15 Finals", "Heat 2 16 &
+  Over Finals", "Heat 1 14-15 A - Final"; a heat with no group is the multiclass final). Give it as `heatLabel`
+  (`"14-15"`, `"16 & Over"`, `"14-15 A - Final"`, or `""`). Skip the "Alternates" lists: they are not heats.
+- **Written times on the ETD are not race numbers.** Timing operators also write the actual start time by a heat
+  header or on the session report (`14:54`, `15:02`). A number in `HH:MM` form is never a race number: put it in
+  `notes` (`"start 14:54 written"`). Race numbers are usually circled.
+- **Relay lane sheets**: the row prints the team ("Mandeville Dolphins-JH A", team code, seed time) and, on the next
+  line, its four swimmers ("1) Du Toit, Francois 14  2) ..."). Teams are confirmed before the event. Write the team as
+  `swimmerName` and add `"relay": {"team": "MDOL", "letter": "A", "legs": [{"leg": 1, "name": "Du Toit, Francois",
+  "age": "14", "checkedIn": true}, ...]}` (`original_sheets.py` prints team, letter and legs; `checkedIn` is the
+  official's tick under that swimmer). Times, status and the rest are as for any row; a name crossed out or written
+  in by a leg goes in `notes` and is flagged, not applied.
+- **Multiclass swimmers** (para) print their sport class before the age ("Wegerif, Zora S18 24"): it goes in
+  `classification` as usual. They swim the finals' multiclass heat.
+
 ## Validate and report
 
 Run the validator on what you wrote (or the whole output folder) and fix every problem it reports. Readers such as

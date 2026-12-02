@@ -276,3 +276,23 @@ lane, if one lane stands out), DQ
 slips with serious findings, codes you assigned with a note, missing lane sheets, and from the Touchpads table the
 total split and finish touches recorded against expected, with any lane well under 100%, and the ignored races (false starts and races not started) by race number, and how many swims are on the Quick Fix list (by kind). Don't paste swimmers' names into chat; refer to swims by
 event, heat and lane.
+
+## Prelims/finals galas, swim-offs and relays (1.7.0)
+
+A gala can swim an event as **prelims** in one session and its **final** in a later one. Run the scripts for one
+session's round with `--round P` or `--round F` (timed finals in the session are written as usual):
+
+- **Prelims**: `merge_results.py ... --round P --age-groups 14-15,16O` writes each entry with an empty `E2F` line and
+  its `E2P` prelims result, placed in the finals' age groups (multiclass swimmers on their own). A swim-off (Meet
+  Manager's event `306S`; Gen7 times it as an extra prelims heat of 306, the ETD programme doesn't list it) is
+  written as event `306S` with its own heats.
+- **Final**: `merge_results.py ... --round F --prelims "<the event's prelims merge results>.hy3"` writes every swimmer
+  who swam the event: finalists with their final (placed in their heat: one heat per age group, one for multiclass)
+  and everyone with their prelims result. `audit_report.py ... --round F --merge <final>.hy3 --prelims <prelims>.hy3
+  --entries <entries>.hy3` adds the **Finalists** check (each age group's final holds its fastest prelims swimmers;
+  a swimmer missing may have scratched from the final: Meet Manager marks that with S on the prelims result).
+- **Relays**: relay teams (F1/F2/F3 in the entries export) are merged like entries; `--entries` adds the **Relay
+  teams** check (club, ages, the mixed relays' two men and two women, no swimmer in two teams). Take-offs are not
+  checked.
+- Every result carries the meet's course (B2 column 99: L, S or Y) and the day its Gen7 race started.
+- `final_audit.py ... --round F` compares that round of each entry.
