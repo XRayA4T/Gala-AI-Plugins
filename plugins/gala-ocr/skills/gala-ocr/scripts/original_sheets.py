@@ -30,6 +30,10 @@ NAME_AGE = re.compile(rf"^(.*?)\s+(?:(S[BM]?\d{{1,2}})\s+)?[MW]?(\d{{1,3}})(?:\s
 NAME_TEAM = re.compile(rf"^(.*?)\s+({TEAM})$")
 SEED = re.compile(rf"\s+({SEED_TIME})$")
 CONTINUED = re.compile(rf"^({TEAM})?\s*({SEED_TIME})?\s*(?:_{{3,}}.*)?$")
+# A relay team with a long name: its letter pushed onto the next line with the seed time ("A   5:50,69 ____"), and
+# the name run into the club code ("Curro Aquatics Johannesburg-JHCAJB-JH").
+LETTER_SEED = re.compile(rf"^([A-Z])\s+({SEED_TIME})?\s*(?:_{{3,}}.*)?$")
+NAME_RUN_TEAM = re.compile(rf"^(.*-[A-Z]{{2}})({TEAM})$")
 
 
 def page_texts(pdf):
@@ -46,6 +50,8 @@ def row(heat, rest):
         out["swimmerName"], out["classification"], out["age"] = m.group(1).strip(), m.group(2) or "", m.group(3)
         out["team"] = m.group(4) or ""
     elif m := NAME_TEAM.match(text):
+        out["swimmerName"], out["team"] = m.group(1).strip(), m.group(2)
+    elif m := NAME_RUN_TEAM.match(text.strip()):
         out["swimmerName"], out["team"] = m.group(1).strip(), m.group(2)
     else:
         out["swimmerName"] = text.strip()
@@ -89,16 +95,35 @@ def sheets(pdf):
             elif current is not None and current["rows"] and line.startswith("1)"):   # a relay's swimmers
                 last = current["rows"][-1]
                 name = last["swimmerName"]
-                last["relay"] = {"team": last["team"].split("-")[0], "letter": name.rsplit(" ", 1)[-1] if " " in name else "",
+                letter = name.rsplit(" ", 1)[-1] if " " in name else ""
+                last["relay"] = {"team": last["team"].split("-")[0], "letter": letter if len(letter) == 1 else "",
                                  "legs": legs(line)}
             elif current is not None and (m := ROW.match(line)):
                 current["lane"] = int(m.group(1))
                 current["rows"].append(row(int(m.group(2)), m.group(3)))
+            elif (current and current["rows"] and not current["rows"][-1]["seedTime"]
+                  and not current["rows"][-1]["age"] and (m := LETTER_SEED.match(line))):   # a relay's letter
+                last = current["rows"][-1]
+                last["swimmerName"] += " " + m.group(1)
+                last["seedTime"] = m.group(2) or ""
             elif (current and current["rows"] and not current["rows"][-1]["team"]
                   and (m := CONTINUED.match(line)) and (m.group(1) or m.group(2))):
                 last = current["rows"][-1]
                 last["team"], last["seedTime"] = m.group(1) or "", last["seedTime"] or m.group(2) or ""
+    fix_relay_letters(result)
     return result
+
+
+def fix_relay_letters(result):
+    """A long relay team name pushes its letter against the club code ("Crusaders Swimming Club-JH ACRSC-JH"): when
+    the code is no club's in the print but is one without its first letter, that letter is the team's."""
+    clubs = {r["team"] for s in result for r in s["rows"] if r["team"] and "relay" not in r}
+    for s in result:
+        for r in s["rows"]:
+            t = r["team"]
+            if "relay" in r and t and t not in clubs and t[1:] in clubs and t[0].isalpha() and t[1:].split("-")[0][:1]:
+                r["team"], r["swimmerName"] = t[1:], r["swimmerName"] + " " + t[0]
+                r["relay"]["team"], r["relay"]["letter"] = t[1:].split("-")[0], t[0]
 
 
 def main():
