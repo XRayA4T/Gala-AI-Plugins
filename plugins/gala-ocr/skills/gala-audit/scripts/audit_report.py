@@ -47,7 +47,8 @@ results file) it also lists lane sheet swims missing from it or given to another
 and shows what the file has for each swim. --quick-fixes writes the list on its own (HTML to print, no swimmers'
 names) and as JSON next to it, for final_audit.py.
 --ocr-fixes keeps the Quick Fix to what the OCR has to settle, for a process that confirms the times and DQs
-separately (the gala audit portal): unreadable or doubtful watches, poor watch times, an SW median more than 0.40 s
+separately (the gala audit portal): unreadable watches, every doubtful watch (medium or low confidence, or overwritten;
+from 1.7.6 whether or not it changes the final time), poor watch times, an SW median more than 0.40 s
 from PB (a watch misread), swimmers written in or missing from the merge file. Swims in doubt and every DQ check are left to that process, and so are watches more than 0.40 s
 from PB (or more than 1 s from a TP and PB that agree) when they agree with each other: no misread can be moving their
 median. --checks writes the other checks that aren't about the reading (several Gen7 races for a heat, the lane sheet and
@@ -1000,14 +1001,20 @@ def quick_fixes(audit, allres, slip_rows, missing, merge=None):
         # The watches back each other up: two or more agree with their median, so a misread can't be moving it.
         watches_agree = sum(1 for _, v, _ in r["sw"] if r["median"] is not None and abs(v - r["median"]) <= audit.tol) >= 2
         from_sw = r["final"] is not None and (r["final"] != r["tp"] or r["swDoubt"])
-        for col, v, t in r["sw"] if from_sw else []:
-            # An uncertain reading matters only when no other watch backs it up.
-            if (t["confidence"] != "HIGH" or t["corrected"]) and not any(
-                    c != col and abs(o - v) <= audit.tol for c, o, _ in r["sw"]):
-                why = (f'read as {fmt(v)} ({t["confidence"].lower()} confidence)' if t["confidence"] != "HIGH"
-                       else f"{fmt(v)}, overwritten on the sheet")
+        for col, v, t in r["sw"] if from_sw or OCR_FIXES else []:
+            # An uncertain reading matters only when no other watch backs it up. With --ocr-fixes (1.7.6) every
+            # uncertain reading is listed, so the lane sheet transcription is checked whether or not it moves the time.
+            if t["confidence"] == "HIGH" and not t["corrected"]:
+                continue
+            why = (f'read as {fmt(v)} ({t["confidence"].lower()} confidence)' if t["confidence"] != "HIGH"
+                   else f"{fmt(v)}, overwritten on the sheet")
+            alone = not any(c != col and abs(o - v) <= audit.tol for c, o, _ in r["sw"])
+            if from_sw and alone:
                 fixes[key].append(f'SW timer {col} "{t["written"]}" {why}, and no other watch agrees with it: '
                                   f'the final time comes from the watches; check the reading')
+            elif OCR_FIXES:
+                fixes[key].append(f'SW timer {col} "{t["written"]}" {why}: check the reading on the sheet'
+                                  + ("" if from_sw else " (the final time is the touch pad)"))
         for _, n in r["notes"]:
             if "could not be read" in n:
                 fixes[key].append(f"{n}: read the watch on the sheet")
@@ -1387,8 +1394,8 @@ QUICK_FIX_NOTE = ('Only the swims where the OCR could not settle the result, for
 
 
 OCR_FIX_NOTE = ('Only reading problems, to fix and tick in the gala audit portal before the confirmations: watches that '
-                'could not be read, or were read with low confidence or overwritten with no other watch to back them '
-                "up; poor watch times; an SW median more than 0.40 s from PB when the watches don't back each other "
+                'could not be read, or were read with medium or low confidence or overwritten (every one, whether or '
+                "not it changes the final time); poor watch times; an SW median more than 0.40 s from PB when the watches don't back each other "
                 'up; swimmers written in, and lane sheet swims missing from the merge file or given to another swimmer. '
                 'Everything else is settled in the Confirmations.')
 

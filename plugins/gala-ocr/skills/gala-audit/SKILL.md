@@ -184,7 +184,7 @@ Everything else stays in its own section: Gen7 differences in Serious issues and
 DQs. Keep it short; it is a to-do list, not a second copy of the report.
 
 `--ocr-fixes` (from 1.6.14) keeps the list to what the OCR has to settle, for a process that confirms the times and
-DQs separately (the gala audit portal's confirmations): unreadable or doubtful watches, poor watch times, an SW median
+DQs separately (the gala audit portal's confirmations): unreadable watches, every doubtful watch (medium or low confidence, or overwritten: from 1.7.6 every one, whether or not it changes the final time), poor watch times, an SW median
 more than 0.40 s from PB (a watch misread), lane sheet and Gen7 disagreeing on whether a lane swam, and swimmers
 written in or missing from the merge file. Swims in doubt and every DQ check are left out, and from 1.6.15 so are
 watches more than 0.40 s from PB (or more than 1 s from a TP and PB that agree) when two or more of them agree with
