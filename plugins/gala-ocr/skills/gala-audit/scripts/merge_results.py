@@ -15,7 +15,7 @@ event, the finalists with their final result (E2F, placed in their heat: one hea
 multiclass) and everyone with their prelims result (E2P) copied from --prelims (the merge results written for the
 event's prelims; give one per event, it is required), so Meet Manager gets everyone who swam the event. The final's
 seeding comes from the lane sheets when the entries export has none. Relay teams (F1, with F2 and F3) are written
-too. The course on every result is the meet's (B2 column 99), and the date the day its Gen7 race started.
+too, each with its swimmers' D1 lines (leg order) after its C1, as Meet Manager exports them (1.7.4). The course on every result is the meet's (B2 column 99), and the date the day its Gen7 race started.
 --meet-events (1.7.2) is Meet Manager's meet events export: each event's own age groups (its sub-events, 101A 14-15,
 101B 16 & over) are used to place it, in place of --age-groups (an age outside them counts in the last group), and an
 event it marks P is a prelims/finals event even before the entries export has prelims seeding.
@@ -79,6 +79,17 @@ def checksum(line):
 def out_line(line):
     line = line[:128].ljust(128)
     return line + checksum(line)
+
+
+def relay_ids(f3_lines):
+    """The swimmer IDs in a relay's F3 lines, in leg order: 13 characters a swimmer ("M  182De SoF1")."""
+    out = []
+    for x in f3_lines:
+        for k in range(2, len(x.rstrip()) - 1, 13):
+            sid = x[k + 1:k + 6].strip()
+            if sid and sid not in out:
+                out.append(sid)
+    return out
 
 
 def put(line, start, text):
@@ -186,6 +197,7 @@ def main():
     # seeded in its own heats, which follow the event's prelim heats (Gen7 times it as an extra prelims heat).
     swims, c1, d1 = [], None, None
     ent = read(entries)
+    d1_by_id = {ln[3:8].strip(): ln for ln in ent if ln.startswith("D1")}
     pf_events = {hy3.event_of(ln[38:42])[0] for i, ln in enumerate(ent) if ln.startswith(("E1", "F1"))
                  and any(x.startswith(("E2P", "F2P")) for x in ent[i + 1:i + 3])}
     pf_events |= {e for e, v in mev.items() if v["round"] == "P"}   # the meet events export's prelims/finals events
@@ -482,7 +494,10 @@ def main():
         relay = bool(s.get("relay"))
         tag = "F2" if relay else "E2"
         # E1 column 32 is the event's status in Meet Manager: 1 seeded, S scored, A done. Every event is done.
-        lines += [out_line(s["c1"])] + ([] if relay else [out_line(s["d1"])]) + [out_line(put(s["e1"], 31, "A"))]
+        # A relay team is written as Meet Manager exports it: the team's swimmers (D1, in leg order, from the entries
+        # file) between its C1 and F1, so the import has their names, not just the IDs in F3.
+        legs = [d1_by_id[x] for x in relay_ids(s.get("f3", [])) if x in d1_by_id] if relay else [s["d1"]]
+        lines += [out_line(s["c1"])] + [out_line(x) for x in legs] + [out_line(put(s["e1"], 31, "A"))]
         # In a done event Meet Manager writes the course on every result, and a 0 in column 100.
         # An entry scratched in Meet Manager (E1 column 80 "Y") that didn't swim gets no result, as Meet Manager has
         # it, not a no-show; one that swam keeps its result (the audit lists it to check the scratch).
