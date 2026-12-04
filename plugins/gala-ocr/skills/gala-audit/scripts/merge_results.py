@@ -197,7 +197,13 @@ def main():
     # seeded in its own heats, which follow the event's prelim heats (Gen7 times it as an extra prelims heat).
     swims, c1, d1 = [], None, None
     ent = read(entries)
-    d1_by_id = {ln[3:8].strip(): ln for ln in ent if ln.startswith("D1")}
+    d1_by_id, club_of, c1x = {}, {}, ""
+    for ln in ent:
+        if ln.startswith("C1"):
+            c1x = ln[2:7].strip()
+        elif ln.startswith("D1"):
+            d1_by_id[ln[3:8].strip()] = ln
+            club_of[ln[3:8].strip()] = c1x
     pf_events = {hy3.event_of(ln[38:42])[0] for i, ln in enumerate(ent) if ln.startswith(("E1", "F1"))
                  and any(x.startswith(("E2P", "F2P")) for x in ent[i + 1:i + 3])}
     pf_events |= {e for e, v in mev.items() if v["round"] == "P"}   # the meet events export's prelims/finals events
@@ -303,6 +309,37 @@ def main():
             problems.append(f"E{o['event']} H{o['heat']} L{o['lane']}: the lane sheet has a different swimmer from "
                             f"the one seeded; the swim is given to the lane sheet's swimmer (also entered in the "
                             f"event), and the seeded swimmer has no result")
+    # A relay team changed after the entries export (a relay amendment): the scanned lane sheet, reprinted with the new
+    # team, names other swimmers than the entries' F3. Its legs win when each one is a swimmer of the team's club in
+    # the entries (surname and first or preferred name, one match only); otherwise the entries' legs are kept.
+    for s in swims:
+        if not s.get("relay") or not s["heat"]:
+            continue
+        sheet = sheets.get((s["event"], s["lane"]))
+        row = sheet["rows"][s["heat"] - 1] if sheet and s["heat"] <= len(sheet["rows"]) else None
+        legs = sorted(((row or {}).get("relay") or {}).get("legs") or [], key=lambda x: x.get("leg") or 0)
+        if len(legs) != 4:
+            continue
+        club = s["e1"][2:7].strip()
+        ids = []
+        for leg in legs:
+            name = leg.get("name") or ""
+            m = [i for i, d in d1_by_id.items() if club_of.get(i) == club and surname(d[8:28]) == surname(name)
+                 and first_of(name) in firsts(d)]
+            ids.append(m[0] if len(m) == 1 else None)
+        old = relay_ids(s["f3"])
+        who = f"E{s['event']} H{s['heat']} L{s['lane']} {club} {s['e1'][7:8].strip()}".rstrip()
+        if None in ids:
+            if [surname(x.get("name") or "") for x in legs] != [surname(d1_by_id[i][8:28]) for i in old if i in d1_by_id]:
+                problems.append(f"{who}: the lane sheet's relay swimmers differ from the entries, but not all are the "
+                                f"club's swimmers in the entries; the entries' team is written")
+            continue
+        if ids == old:
+            continue
+        cells = "".join(f"{d1_by_id[i][2]}{i:>5}{d1_by_id[i][8:13]}F{k}" for k, i in enumerate(ids, 1))
+        s["f3"] = [put("F3" + cells, 0, "F3")]
+        problems.append(f"{who}: relay team from the lane sheet (amended after the entries export): "
+                        + ", ".join(d1_by_id[i][8:28].strip() for i in ids))
     # Swims confirmed by hand for a swimmer ("swimmer": {"id"}, "add": true in --fixes): the swim at that event, heat
     # and lane is that swimmer's. Their entry in the event takes it; with no entry, one is added (their C1 and D1, and
     # an E1 made from another entry in the event with their ID and no seed time).

@@ -291,7 +291,7 @@ session's round with `--round P` or `--round F` (timed finals in the session are
   and everyone with their prelims result. `audit_report.py ... --round F --merge <final>.hy3 --prelims <prelims>.hy3
   --entries <entries>.hy3` adds the **Finalists** check (each age group's final holds its fastest prelims swimmers;
   a swimmer missing may have scratched from the final: Meet Manager marks that with S on the prelims result).
-- **Relays**: relay teams (F1/F2/F3 in the entries export) are merged like entries, each team with its four swimmers' D1 lines (leg order, from the entries export) between its C1 and F1, as Meet Manager exports them, so the import has their names (1.7.4); `--entries` adds the **Relay
+- **Relays**: relay teams (F1/F2/F3 in the entries export) are merged like entries, each team with its four swimmers' D1 lines (leg order, from the entries export) between its C1 and F1, as Meet Manager exports them, so the import has their names (1.7.4). A team amended after the entries export (a relay amendment, the lane sheet reprinted with the new swimmers) is written with the lane sheet's legs when each is a swimmer of the club in the entries, and the script reports it (1.7.5); `--entries` adds the **Relay
   teams** check (club, ages, the mixed relays' two men and two women, no swimmer in two teams). Take-offs are not
   checked.
 - Every result carries the meet's course (B2 column 99: L, S or Y) and the day its Gen7 race started.
